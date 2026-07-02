@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8"/>
+    <meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+    <title>git-quick-tool</title>
+</head>
+<body>
+<div id="app"></div>
+<div id="errlog" style="display:none; position:fixed; top:0; left:0; right:0; bottom:0; background:#fff; color:#c00; padding:20px; font-family:monospace; white-space:pre-wrap; z-index:99999; overflow:auto;"></div>
+<script>
+(function(){
+  var el = document.getElementById('errlog');
+  function show(msg) {
+    el.style.display = 'block';
+    el.textContent += msg + '\n---\n';
+  }
+  window.onerror = function(msg, url, line, col, err) {
+    show('ERROR: ' + msg + '\n at ' + url + ':' + line + ':' + col + '\n' + (err && err.stack ? err.stack : ''));
+  };
+  window.addEventListener('unhandledrejection', function(e) {
+    show('UNHANDLED REJECTION: ' + (e.reason && e.reason.stack ? e.reason.stack : e.reason));
+  });
+})();
+</script>
+<script src="./src/main.js" type="module"></script>
+</body>
+</html>
+

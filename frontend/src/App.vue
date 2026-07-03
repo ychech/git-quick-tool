@@ -11,6 +11,7 @@ import {
   ScanSensitiveFiles,
   CreateRemoteRepo,
   DeleteRemoteRepo,
+  RenameRemoteRepo,
   GetOS,
   GetRecentProjects,
   AddRecentProject,
@@ -38,7 +39,10 @@ import {
   CheckoutTag,
   SelectFolderForClone,
   CloneRepo,
-  GetRepoNameFromURL
+  GetRepoNameFromURL,
+  CreateRelease,
+  SelectFiles,
+  ParseOwnerRepoFromURL
 } from '../wailsjs/go/main/App'
 
 // 当前项目路径
@@ -55,6 +59,7 @@ const osType = ref('')
 const platform = ref('github')
 const token = ref('')
 const repoName = ref('')
+const newRepoName = ref('')
 const repoDesc = ref('')
 const isPrivate = ref(false)
 
@@ -94,6 +99,17 @@ const cloneUrl = ref('')
 const cloneTargetDir = ref('')
 const showCloneInput = ref(false)
 
+// Release 发布
+const releaseOwner = ref('')
+const releaseRepo = ref('')
+const releaseTag = ref('')
+const releaseName = ref('')
+const releaseBody = ref('')
+const releaseFiles = ref([])
+const releasePrerelease = ref(false)
+const releaseDraft = ref(false)
+const releaseUploading = ref(false)
+
 // 手动关联远程仓库
 const remoteUrl = ref('')
 
@@ -110,6 +126,7 @@ const menuItems = [
   { id: 'branch', label: '分支' },
   { id: 'history', label: '历史' },
   { id: 'tag', label: '标签' },
+  { id: 'release', label: 'Release' },
   { id: 'publish', label: '一键发布' },
   { id: 'help', label: '帮助' }
 ]
@@ -425,6 +442,48 @@ const deleteRemoteRepo = async () => {
   }
 }
 
+const renameRemoteRepo = async () => {
+  if (!token.value.trim()) {
+    ElMessage.warning('请输入平台 Token')
+    return
+  }
+  if (!repoName.value.trim()) {
+    ElMessage.warning('请输入当前仓库名称')
+    return
+  }
+  if (!newRepoName.value.trim()) {
+    ElMessage.warning('请输入新仓库名称')
+    return
+  }
+  if (newRepoName.value.trim() === repoName.value.trim()) {
+    ElMessage.warning('新仓库名与当前仓库名相同')
+    return
+  }
+
+  loading.value = true
+  try {
+    const result = await RenameRemoteRepo({
+      platform: platform.value,
+      token: token.value,
+      owner: '',
+      repo: repoName.value,
+      new_name: newRepoName.value
+    })
+    if (result.success) {
+      addLog('success', '远程仓库改名成功', result.message)
+      ElMessage.success(result.message)
+      repoName.value = newRepoName.value
+      newRepoName.value = ''
+      await loadRemotes()
+    } else {
+      addLog('error', '远程仓库改名失败', result.message)
+      ElMessage.error(result.message)
+    }
+  } finally {
+    loading.value = false
+  }
+}
+
 const bindRemoteUrl = async () => {
   if (!projectPath.value) {
     ElMessage.warning('请先选择本地项目')
@@ -700,6 +759,95 @@ const pushTags = async () => {
     }
   } finally {
     loading.value = false
+  }
+}
+
+const detectReleaseOwnerRepo = async () => {
+  if (!projectPath.value || remotes.value.length === 0) {
+    ElMessage.warning('请先选择项目并确保已关联远程仓库')
+    return
+  }
+  const origin = remotes.value.find(r => r.startsWith('origin '))
+  if (!origin) {
+    ElMessage.warning('未找到 origin 远程地址')
+    return
+  }
+  const url = origin.split(' ')[1] || ''
+  const result = await ParseOwnerRepoFromURL(url)
+  if (result && result.owner && result.repo) {
+    releaseOwner.value = result.owner
+    releaseRepo.value = result.repo
+    ElMessage.success(`已解析: ${result.owner}/${result.repo}`)
+  } else {
+    ElMessage.warning('无法从远程地址解析 owner/repo')
+  }
+}
+
+const selectReleaseFiles = async () => {
+  const files = await SelectFiles()
+  if (files && files.length > 0) {
+    releaseFiles.value = [...releaseFiles.value, ...files]
+  }
+}
+
+const removeReleaseFile = (index) => {
+  releaseFiles.value.splice(index, 1)
+}
+
+const createRelease = async () => {
+  if (platform.value !== 'github') {
+    ElMessage.warning('当前仅支持 GitHub Release')
+    return
+  }
+  if (!token.value.trim()) {
+    ElMessage.warning('请输入 GitHub Token')
+    return
+  }
+  if (!releaseOwner.value.trim() || !releaseRepo.value.trim()) {
+    ElMessage.warning('请输入 owner 和 repo')
+    return
+  }
+  if (!releaseTag.value.trim()) {
+    ElMessage.warning('请输入版本号（tag）')
+    return
+  }
+  if (releaseFiles.value.length === 0) {
+    ElMessage.warning('请至少选择一个要上传的文件')
+    return
+  }
+
+  releaseUploading.value = true
+  try {
+    addLog('info', '创建 GitHub Release', `仓库: ${releaseOwner.value}/${releaseRepo.value}\n版本: ${releaseTag.value}`)
+    const result = await CreateRelease({
+      platform: platform.value,
+      token: token.value,
+      owner: releaseOwner.value.trim(),
+      repo: releaseRepo.value.trim(),
+      tag: releaseTag.value.trim(),
+      name: releaseName.value.trim(),
+      body: releaseBody.value.trim(),
+      files: releaseFiles.value,
+      prerelease: releasePrerelease.value,
+      draft: releaseDraft.value
+    })
+
+    const assetSummary = result.assets && result.assets.length > 0
+      ? result.assets.map(a => `${a.name}: ${a.success ? '成功' : '失败'}${a.success ? '' : ' (' + a.message + ')'}`).join('\n')
+      : '无附件'
+
+    if (result.success) {
+      addLog('success', 'Release 创建成功', `${result.message}\n地址: ${result.url}\n\n附件上传情况:\n${assetSummary}`)
+      ElMessage.success(result.message)
+      if (result.url) {
+        openUrl(result.url)
+      }
+    } else {
+      addLog('error', 'Release 创建失败', result.message)
+      ElMessage.error(result.message)
+    }
+  } finally {
+    releaseUploading.value = false
   }
 }
 
@@ -983,6 +1131,20 @@ const loadCommitMessages = async () => {
             <el-button @click="createRemoteRepo" :loading="loading" type="success" size="small" style="width: 100%">创建远程仓库</el-button>
             <el-button @click="deleteRemoteRepo" :loading="loading" type="danger" size="small" style="width: 100%; margin-top: 8px" plain>删除远程仓库</el-button>
           </div>
+
+          <div class="section-block">
+            <div class="section-title">重命名远程仓库</div>
+            <div class="form-row">
+              <span class="input-label">当前名</span>
+              <el-input v-model="repoName" placeholder="当前仓库名" size="small" style="flex: 1" />
+            </div>
+            <div class="form-row">
+              <span class="input-label">新名字</span>
+              <el-input v-model="newRepoName" placeholder="新仓库名" size="small" style="flex: 1" @keyup.enter="renameRemoteRepo" />
+            </div>
+            <el-button @click="renameRemoteRepo" :loading="loading" type="warning" size="small" style="width: 100%">改名</el-button>
+            <div style="margin-top: 6px; font-size: 12px; color: #909399">提示：改名后远程 URL 会变，请重新关联 origin。</div>
+          </div>
         </el-card></div>
 
         <!-- 基础操作 -->
@@ -1140,6 +1302,64 @@ const loadCommitMessages = async () => {
           <div v-else class="status-empty">暂无标签</div>
         </el-card></div>
 
+        <!-- Release 发布 -->
+        <div id="card-release"><el-card class="panel-card" shadow="never">
+          <template #header>
+            <div class="card-header">
+              <span>发布 Release（GitHub）</span>
+              <el-tag type="warning" size="small">当前仅支持 GitHub</el-tag>
+            </div>
+          </template>
+
+          <div class="publish-desc" style="margin-bottom: 10px">将 build/bin 等构建产物上传到 GitHub Release，方便用户直接下载。</div>
+
+          <div class="section-block" style="border-top:none; padding-top:0">
+            <div class="form-row">
+              <span class="input-label">Owner</span>
+              <el-input v-model="releaseOwner" placeholder="例如 ychech" size="small" style="flex: 1" />
+            </div>
+            <div class="form-row">
+              <span class="input-label">Repo</span>
+              <el-input v-model="releaseRepo" placeholder="例如 git-quick-tool" size="small" style="flex: 1" />
+              <el-button @click="detectReleaseOwnerRepo" :disabled="!projectPath || remotes.length === 0" size="small">从远程解析</el-button>
+            </div>
+            <div class="form-row">
+              <span class="input-label">版本</span>
+              <el-input v-model="releaseTag" placeholder="例如 v1.0.0" size="small" style="flex: 1" />
+            </div>
+            <div class="form-row">
+              <span class="input-label">标题</span>
+              <el-input v-model="releaseName" placeholder="Release 标题（可选，默认用版本号）" size="small" style="flex: 1" />
+            </div>
+            <div class="form-row" style="align-items: flex-start">
+              <span class="input-label" style="margin-top: 4px">说明</span>
+              <el-input v-model="releaseBody" type="textarea" :rows="3" placeholder="更新说明，支持多行" size="small" style="flex: 1" />
+            </div>
+            <div class="form-row">
+              <el-checkbox v-model="releasePrerelease" size="small">预发布版本</el-checkbox>
+              <el-checkbox v-model="releaseDraft" size="small">存为草稿</el-checkbox>
+            </div>
+          </div>
+
+          <div class="section-block">
+            <div class="section-title">上传附件</div>
+            <div class="form-row">
+              <el-button @click="selectReleaseFiles" size="small">选择文件</el-button>
+              <span style="font-size: 12px; color: #909399">支持多选，通常选择 build/bin/ 下的文件</span>
+            </div>
+            <div v-if="releaseFiles.length > 0" class="list-box">
+              <div v-for="(file, idx) in releaseFiles" :key="file + idx" class="list-item">
+                <span style="font-size: 12px; word-break: break-all">{{ file }}</span>
+                <el-button @click="removeReleaseFile(idx)" link size="small" type="danger">移除</el-button>
+              </div>
+            </div>
+            <div v-else class="status-empty">尚未选择文件</div>
+          </div>
+
+          <el-button @click="createRelease" :loading="releaseUploading" type="danger" size="small" style="width: 100%; margin-top: 12px">创建并上传 Release</el-button>
+          <div style="margin-top: 6px; font-size: 12px; color: #909399">提示：使用上方“远程仓库”卡片中的平台 Token，且仅支持 GitHub。</div>
+        </el-card></div>
+
         <!-- 一键发布 -->
         <div id="card-publish"><el-card class="panel-card" shadow="never">
           <template #header>
@@ -1214,6 +1434,29 @@ const loadCommitMessages = async () => {
                   <li>推送 HTTPS 地址时可能需要输入用户名密码；使用 SSH 地址需提前配置 SSH 密钥</li>
                   <li>发布前请确认敏感文件扫描结果，避免泄露密钥</li>
                   <li>删除 GitHub 远程仓库时，Token 必须额外勾选 <code>delete_repo</code> 权限，否则会遇到 403 错误</li>
+                </ul>
+              </div>
+            </el-collapse-item>
+            <el-collapse-item title="发布 Release" name="release">
+              <div class="help-text">
+                <p><strong>什么是 Release？</strong></p>
+                <p>Release 是 GitHub 提供的“成品发布”功能。源代码需要克隆、安装依赖、编译才能运行；而 Release 里上传的是已经编译好的二进制文件或安装包，用户下载后可直接使用。</p>
+                <p><strong>使用步骤：</strong></p>
+                <ol>
+                  <li>先用 <code>wails build</code> 编译项目，得到 <code>build/bin/</code> 下的可执行文件。</li>
+                  <li>在工具中选择本地项目，并确保已关联 GitHub 远程仓库。</li>
+                  <li>进入“Release 发布”卡片，点击“从远程解析”自动填充 owner/repo。</li>
+                  <li>填写版本号（如 <code>v1.0.0</code>）、标题、更新说明。</li>
+                  <li>点击“选择文件”，勾选 build/bin 下的产物。</li>
+                  <li>点击“创建并上传 Release”，等待上传完成后会自动打开 Release 页面。</li>
+                </ol>
+                <p><strong>注意事项：</strong></p>
+                <ul>
+                  <li>目前仅支持 GitHub，Gitee / GitLab 后续版本再扩展。</li>
+                  <li>GitHub Token 必须勾选 <code>repo</code> 权限，私有仓库也需要此权限。</li>
+                  <li>单个附件最大 2GB；大文件建议压缩后再上传。</li>
+                  <li>如果 tag 在远程不存在，GitHub 会自动基于默认分支创建一个轻量标签。</li>
+                  <li>如需创建附注标签，可先用“标签管理”功能创建并推送，再发布 Release。</li>
                 </ul>
               </div>
             </el-collapse-item>

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"net/url"
 	"os"
@@ -321,6 +322,16 @@ type DeleteRemoteRepoRequest struct {
 	Repo     string `json:"repo"`
 }
 
+// RenameRemoteRepoRequest 远程仓库改名请求参数
+
+type RenameRemoteRepoRequest struct {
+	Platform string `json:"platform"`
+	Token    string `json:"token"`
+	Owner    string `json:"owner"`
+	Repo     string `json:"repo"`
+	NewName  string `json:"new_name"`
+}
+
 // CreateRemoteRepo 在指定平台创建远程仓库
 func (a *App) CreateRemoteRepo(req CreateRepoRequest) CreateRepoResponse {
 	switch strings.ToLower(req.Platform) {
@@ -618,6 +629,114 @@ func (a *App) formatDeleteResult(platform, owner, repo string, statusCode int, b
 		msg += "（请检查 Token 是否拥有删除仓库权限：GitHub 需 delete_repo，Gitee 需 projects，GitLab 需 api）"
 	case http.StatusNotFound:
 		msg += "（仓库不存在或 Token 无访问权限）"
+	}
+	return CreateRepoResponse{Success: false, Message: msg}
+}
+
+// RenameRemoteRepo 在指定平台重命名远程仓库
+func (a *App) RenameRemoteRepo(req RenameRemoteRepoRequest) CreateRepoResponse {
+	if strings.TrimSpace(req.Token) == "" {
+		return CreateRepoResponse{Success: false, Message: "Token 不能为空"}
+	}
+	if strings.TrimSpace(req.Repo) == "" {
+		return CreateRepoResponse{Success: false, Message: "仓库名不能为空"}
+	}
+	if strings.TrimSpace(req.NewName) == "" {
+		return CreateRepoResponse{Success: false, Message: "新仓库名不能为空"}
+	}
+
+	owner := strings.TrimSpace(req.Owner)
+	if owner == "" {
+		owner = a.getPlatformUser(req.Platform, req.Token)
+		if owner == "" {
+			return CreateRepoResponse{Success: false, Message: "无法获取当前登录用户名，请检查 Token 是否有效"}
+		}
+	}
+
+	switch strings.ToLower(req.Platform) {
+	case "github":
+		return a.renameGitHubRepo(owner, req.Repo, req.NewName, req.Token)
+	case "gitee":
+		return a.renameGiteeRepo(owner, req.Repo, req.NewName, req.Token)
+	case "gitlab":
+		return a.renameGitLabRepo(owner, req.Repo, req.NewName, req.Token)
+	default:
+		return CreateRepoResponse{
+			Success: false,
+			Message: "不支持的平台: " + req.Platform,
+		}
+	}
+}
+
+func (a *App) renameGitHubRepo(owner, repo, newName, token string) CreateRepoResponse {
+	apiURL := fmt.Sprintf("https://api.github.com/repos/%s/%s", owner, repo)
+	payload := map[string]interface{}{"name": newName}
+	statusCode, body, err := a.apiJSON("PATCH", apiURL, payload, map[string]string{
+		"Authorization":        "Bearer " + token,
+		"Accept":               "application/vnd.github+json",
+		"Content-Type":         "application/json",
+		"X-GitHub-Api-Version": "2022-11-28",
+	})
+	return a.formatRenameResult("GitHub", owner, repo, newName, statusCode, body, err)
+}
+
+func (a *App) renameGiteeRepo(owner, repo, newName, token string) CreateRepoResponse {
+	apiURL := fmt.Sprintf("https://gitee.com/api/v5/repos/%s/%s", owner, repo)
+	payload := map[string]interface{}{"name": newName}
+	statusCode, body, err := a.apiJSON("PATCH", apiURL, payload, map[string]string{
+		"Authorization": "token " + token,
+		"Content-Type":  "application/json",
+	})
+	return a.formatRenameResult("Gitee", owner, repo, newName, statusCode, body, err)
+}
+
+func (a *App) renameGitLabRepo(owner, repo, newName, token string) CreateRepoResponse {
+	projectPath := url.PathEscape(fmt.Sprintf("%s/%s", owner, repo))
+	apiURL := fmt.Sprintf("https://gitlab.com/api/v4/projects/%s", projectPath)
+	payload := map[string]interface{}{"name": newName}
+	statusCode, body, err := a.apiJSON("PUT", apiURL, payload, map[string]string{
+		"Authorization": "Bearer " + token,
+		"Content-Type":  "application/json",
+	})
+	return a.formatRenameResult("GitLab", owner, repo, newName, statusCode, body, err)
+}
+
+// apiJSON 执行统一的 JSON 请求（PATCH / PUT 等）
+func (a *App) apiJSON(method, apiURL string, payload map[string]interface{}, headers map[string]string) (int, []byte, error) {
+	body, _ := json.Marshal(payload)
+	r, _ := http.NewRequest(method, apiURL, bytes.NewReader(body))
+	for k, v := range headers {
+		r.Header.Set(k, v)
+	}
+	resp, err := http.DefaultClient.Do(r)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer resp.Body.Close()
+	respBody, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, respBody, nil
+}
+
+// formatRenameResult 统一格式化改名结果
+func (a *App) formatRenameResult(platform, owner, repo, newName string, statusCode int, body []byte, err error) CreateRepoResponse {
+	if err != nil {
+		return CreateRepoResponse{Success: false, Message: err.Error()}
+	}
+	if statusCode >= 200 && statusCode < 300 {
+		return CreateRepoResponse{
+			Success: true,
+			Message: fmt.Sprintf("%s 仓库 %s/%s 已重命名为 %s/%s，请重新关联远程地址", platform, owner, repo, owner, newName),
+		}
+	}
+
+	msg := fmt.Sprintf("%s 改名失败 [%d]: %s", platform, statusCode, string(body))
+	switch statusCode {
+	case http.StatusForbidden:
+		msg += "（请检查 Token 是否拥有修改仓库权限：GitHub 需 repo，Gitee 需 projects，GitLab 需 api）"
+	case http.StatusNotFound:
+		msg += "（仓库不存在或 Token 无访问权限）"
+	case http.StatusUnprocessableEntity:
+		msg += "（新仓库名可能已存在或包含非法字符）"
 	}
 	return CreateRepoResponse{Success: false, Message: msg}
 }
@@ -1137,4 +1256,219 @@ func parseCredentialOutput(host, output string) GitCredential {
 // OpenURL 使用系统浏览器打开链接
 func (a *App) OpenURL(url string) {
 	wailsRuntime.BrowserOpenURL(a.ctx, url)
+}
+
+// ReleaseUploadRequest 发布 Release 请求参数
+
+type ReleaseUploadRequest struct {
+	Platform    string   `json:"platform"`
+	Token       string   `json:"token"`
+	Owner       string   `json:"owner"`
+	Repo        string   `json:"repo"`
+	Tag         string   `json:"tag"`
+	Name        string   `json:"name"`
+	Body        string   `json:"body"`
+	Files       []string `json:"files"`
+	Prerelease  bool     `json:"prerelease"`
+	Draft       bool     `json:"draft"`
+}
+
+// ReleaseUploadResponse 发布 Release 响应
+
+type ReleaseUploadResponse struct {
+	Success bool                  `json:"success"`
+	URL     string                `json:"url"`
+	Message string                `json:"message"`
+	Assets  []ReleaseAssetResult  `json:"assets"`
+}
+
+// ReleaseAssetResult 单个附件上传结果
+
+type ReleaseAssetResult struct {
+	Name    string `json:"name"`
+	Success bool   `json:"success"`
+	Message string `json:"message"`
+}
+
+// SelectFiles 打开系统文件选择对话框，支持多选
+func (a *App) SelectFiles() ([]string, error) {
+	return wailsRuntime.OpenMultipleFilesDialog(a.ctx, wailsRuntime.OpenDialogOptions{
+		Title: "选择要上传的 Release 附件",
+	})
+}
+
+// OwnerRepo 从远程地址解析出的仓库归属信息
+
+type OwnerRepo struct {
+	Owner string `json:"owner"`
+	Repo  string `json:"repo"`
+}
+
+// ParseOwnerRepoFromURL 从 GitHub 远程地址解析 owner 和 repo
+// 支持 HTTPS: https://github.com/owner/repo.git
+// 支持 SSH:  git@github.com:owner/repo.git
+func (a *App) ParseOwnerRepoFromURL(remoteURL string) OwnerRepo {
+	remoteURL = strings.TrimSpace(remoteURL)
+	remoteURL = strings.TrimSuffix(remoteURL, ".git")
+
+	// SSH 格式: git@github.com:owner/repo
+	if strings.Contains(remoteURL, "@") {
+		if idx := strings.Index(remoteURL, ":"); idx != -1 {
+			remoteURL = remoteURL[idx+1:]
+		}
+	} else {
+		// HTTPS 格式: https://github.com/owner/repo
+		if idx := strings.Index(remoteURL, "://"); idx != -1 {
+			remoteURL = remoteURL[idx+3:]
+		}
+		// 去掉 host 部分
+		if idx := strings.Index(remoteURL, "/"); idx != -1 {
+			remoteURL = remoteURL[idx+1:]
+		}
+	}
+
+	parts := strings.Split(strings.Trim(remoteURL, "/"), "/")
+	if len(parts) >= 2 {
+		return OwnerRepo{Owner: parts[0], Repo: parts[1]}
+	}
+	return OwnerRepo{}
+}
+
+// CreateRelease 在指定平台创建 Release 并上传附件（目前仅支持 GitHub）
+func (a *App) CreateRelease(req ReleaseUploadRequest) ReleaseUploadResponse {
+	switch strings.ToLower(req.Platform) {
+	case "github":
+		return a.createGitHubRelease(req)
+	default:
+		return ReleaseUploadResponse{
+			Success: false,
+			Message: "暂不支持的平台: " + req.Platform + "，目前仅支持 GitHub Release",
+		}
+	}
+}
+
+func (a *App) createGitHubRelease(req ReleaseUploadRequest) ReleaseUploadResponse {
+	req.Owner = strings.TrimSpace(req.Owner)
+	req.Repo = strings.TrimSpace(req.Repo)
+	req.Tag = strings.TrimSpace(req.Tag)
+	req.Name = strings.TrimSpace(req.Name)
+
+	if req.Owner == "" || req.Repo == "" {
+		return ReleaseUploadResponse{Success: false, Message: "owner 和 repo 不能为空"}
+	}
+	if req.Tag == "" {
+		return ReleaseUploadResponse{Success: false, Message: "版本号（tag）不能为空"}
+	}
+	if strings.TrimSpace(req.Token) == "" {
+		return ReleaseUploadResponse{Success: false, Message: "Token 不能为空"}
+	}
+
+	apiURL := fmt.Sprintf("https://api.github.com/repos/%s/%s/releases", req.Owner, req.Repo)
+	payload := map[string]interface{}{
+		"tag_name":   req.Tag,
+		"name":       req.Name,
+		"body":       req.Body,
+		"draft":      req.Draft,
+		"prerelease": req.Prerelease,
+	}
+	body, _ := json.Marshal(payload)
+
+	r, _ := http.NewRequest("POST", apiURL, bytes.NewReader(body))
+	r.Header.Set("Authorization", "Bearer "+req.Token)
+	r.Header.Set("Accept", "application/vnd.github+json")
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("X-GitHub-Api-Version", "2022-11-28")
+
+	resp, err := http.DefaultClient.Do(r)
+	if err != nil {
+		return ReleaseUploadResponse{Success: false, Message: err.Error()}
+	}
+	defer resp.Body.Close()
+	respBody, _ := io.ReadAll(resp.Body)
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return ReleaseUploadResponse{
+			Success: false,
+			Message: fmt.Sprintf("创建 Release 失败 [%d]: %s", resp.StatusCode, string(respBody)),
+		}
+	}
+
+	var release struct {
+		ID         int64  `json:"id"`
+		HTMLURL    string `json:"html_url"`
+		UploadURL  string `json:"upload_url"`
+		TagName    string `json:"tag_name"`
+	}
+	if err := json.Unmarshal(respBody, &release); err != nil {
+		return ReleaseUploadResponse{Success: false, Message: "解析 Release 响应失败: " + err.Error()}
+	}
+
+	result := ReleaseUploadResponse{
+		Success: true,
+		URL:     release.HTMLURL,
+		Message: fmt.Sprintf("Release %s 创建成功", release.TagName),
+	}
+
+	// 逐个上传附件
+	for _, path := range req.Files {
+		path = strings.TrimSpace(path)
+		if path == "" {
+			continue
+		}
+		asset := a.uploadGitHubReleaseAsset(release.UploadURL, path, req.Token)
+		result.Assets = append(result.Assets, asset)
+		if !asset.Success {
+			result.Message += fmt.Sprintf("（%s 上传失败）", asset.Name)
+		}
+	}
+
+	return result
+}
+
+func (a *App) uploadGitHubReleaseAsset(uploadURLTemplate, filePath, token string) ReleaseAssetResult {
+	name := filepath.Base(filePath)
+	result := ReleaseAssetResult{Name: name}
+
+	file, err := os.Open(filePath)
+	if err != nil {
+		result.Message = "打开文件失败: " + err.Error()
+		return result
+	}
+	defer file.Close()
+
+	stat, err := file.Stat()
+	if err != nil {
+		result.Message = "获取文件信息失败: " + err.Error()
+		return result
+	}
+
+	contentType := mime.TypeByExtension(filepath.Ext(name))
+	if contentType == "" {
+		contentType = "application/octet-stream"
+	}
+
+	uploadURL := strings.Replace(uploadURLTemplate, "{?name,label}", "?name="+url.QueryEscape(name), 1)
+
+	r, _ := http.NewRequest("POST", uploadURL, file)
+	r.Header.Set("Authorization", "Bearer "+token)
+	r.Header.Set("Accept", "application/vnd.github+json")
+	r.Header.Set("Content-Type", contentType)
+	r.Header.Set("X-GitHub-Api-Version", "2022-11-28")
+	r.ContentLength = stat.Size()
+
+	resp, err := http.DefaultClient.Do(r)
+	if err != nil {
+		result.Message = "上传请求失败: " + err.Error()
+		return result
+	}
+	defer resp.Body.Close()
+	respBody, _ := io.ReadAll(resp.Body)
+
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		result.Success = true
+		result.Message = "上传成功"
+	} else {
+		result.Message = fmt.Sprintf("上传失败 [%d]: %s", resp.StatusCode, string(respBody))
+	}
+	return result
 }

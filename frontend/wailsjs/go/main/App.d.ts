@@ -17,6 +17,8 @@ export function CheckoutTag(arg1:string,arg2:string):Promise<main.GitResult>;
 
 export function CloneRepo(arg1:string,arg2:string):Promise<main.GitResult>;
 
+export function CreateRelease(arg1:main.ReleaseUploadRequest):Promise<main.ReleaseUploadResponse>;
+
 export function CreateRemoteRepo(arg1:main.CreateRepoRequest):Promise<main.CreateRepoResponse>;
 
 export function CreateTag(arg1:string,arg2:string,arg3:string):Promise<main.GitResult>;
@@ -59,9 +61,13 @@ export function IsGitRepo(arg1:string):Promise<boolean>;
 
 export function OpenURL(arg1:string):Promise<void>;
 
+export function ParseOwnerRepoFromURL(arg1:string):Promise<main.OwnerRepo>;
+
 export function PushBranch(arg1:string,arg2:string):Promise<main.GitResult>;
 
 export function PushTags(arg1:string):Promise<main.GitResult>;
+
+export function RenameRemoteRepo(arg1:main.RenameRemoteRepoRequest):Promise<main.CreateRepoResponse>;
 
 export function RunGitCommand(arg1:string,arg2:Array<string>):Promise<main.GitResult>;
 
@@ -72,6 +78,8 @@ export function SaveToken(arg1:string,arg2:string):Promise<void>;
 export function ScanSensitiveFiles(arg1:string):Promise<Array<string>>;
 
 export function SelectFile():Promise<string>;
+
+export function SelectFiles():Promise<Array<string>>;
 
 export function SelectFolder():Promise<string>;
 

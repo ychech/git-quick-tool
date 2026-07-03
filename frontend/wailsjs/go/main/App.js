@@ -30,6 +30,10 @@ export function CloneRepo(arg1, arg2) {
   return window['go']['main']['App']['CloneRepo'](arg1, arg2);
 }
 
+export function CreateRelease(arg1) {
+  return window['go']['main']['App']['CreateRelease'](arg1);
+}
+
 export function CreateRemoteRepo(arg1) {
   return window['go']['main']['App']['CreateRemoteRepo'](arg1);
 }
@@ -114,12 +118,20 @@ export function OpenURL(arg1) {
   return window['go']['main']['App']['OpenURL'](arg1);
 }
 
+export function ParseOwnerRepoFromURL(arg1) {
+  return window['go']['main']['App']['ParseOwnerRepoFromURL'](arg1);
+}
+
 export function PushBranch(arg1, arg2) {
   return window['go']['main']['App']['PushBranch'](arg1, arg2);
 }
 
 export function PushTags(arg1) {
   return window['go']['main']['App']['PushTags'](arg1);
+}
+
+export function RenameRemoteRepo(arg1) {
+  return window['go']['main']['App']['RenameRemoteRepo'](arg1);
 }
 
 export function RunGitCommand(arg1, arg2) {
@@ -140,6 +152,10 @@ export function ScanSensitiveFiles(arg1) {
 
 export function SelectFile() {
   return window['go']['main']['App']['SelectFile']();
+}
+
+export function SelectFiles() {
+  return window['go']['main']['App']['SelectFiles']();
 }
 
 export function SelectFolder() {
